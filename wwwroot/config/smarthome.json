@@ -1,0 +1,75 @@
+{
+  "title": "RHome",
+  "statusRequest": "read-circuit-status",
+  "statusResponsePath": "circuits",
+  "requests": [
+    {
+      "id": "pulse-channel",
+      "method": "POST",
+      "url": "https://your-flespi-endpoint.example/devices/{deviceId}/commands",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"channel\":\"{channel}\",\"value\":true}",
+      "delayAfterMs": 300
+    },
+    {
+      "id": "read-circuit-status",
+      "method": "GET",
+      "url": "https://your-flespi-endpoint.example/devices/{deviceId}/circuits",
+      "headers": {},
+      "delayAfterMs": 0
+    }
+  ],
+  "rooms": [
+    {
+      "id": "living-room",
+      "name": "Salon",
+      "icon": "H",
+      "lights": [
+        {
+          "id": "living-main",
+          "name": "Swiatlo glowne",
+          "channel": "1",
+          "onRequests": [ "pulse-channel" ],
+          "includeInAllOff": true
+        },
+        {
+          "id": "living-wall",
+          "name": "Kinkiety",
+          "channel": "2",
+          "onRequests": [ "pulse-channel" ],
+          "includeInAllOff": true
+        }
+      ]
+    },
+    {
+      "id": "kitchen",
+      "name": "Kuchnia",
+      "icon": "H",
+      "lights": [
+        {
+          "id": "kitchen-main",
+          "name": "Swiatlo glowne",
+          "channel": "3",
+          "onRequests": [ "pulse-channel" ],
+          "includeInAllOff": true
+        },
+        {
+            "id": "kitchen-counter",
+            "name": "Blat",
+            "channel": "4",
+            "onRequests": [ "pulse-channel" ],
+            "includeInAllOff": true
+        },
+        {
+            "id": "kitchen2-counter",
+            "name": "Blat2",
+            "channel": "5",
+            "onRequests": [ "pulse-channel" ],
+            "includeInAllOff": true
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,158 @@
+﻿@page "/"
+@using RHome.Models
+@inject HttpClient Http
+@inject NavigationManager Navigation
+@inject RHome.Services.SmartHomeService SmartHome
+
+<PageTitle>@(config?.Title ?? "RHome")</PageTitle>
+
+@if (config is null)
+{
+    <div class="panel-message">Ładowanie konfiguracji…</div>
+}
+else
+{
+    <header class="dashboard-header">
+        <div><p class="eyebrow">DOM INTELIGENTNY</p><h1>@config.Title</h1></div>
+        <button class="refresh-button" @onclick="RefreshStatesAsync" disabled="@busy" aria-label="Odśwież stany">↻</button>
+    </header>
+
+    @if (!string.IsNullOrWhiteSpace(error))
+    {
+        <div class="alert alert-danger">@error</div>
+    }
+
+    @if (demoMode)
+    {
+        <div class="demo-banner">
+            <span>●</span>
+            <div><strong>Tryb demonstracyjny</strong><small>Przyciski działają lokalnie — żadne requesty nie są wysyłane.</small></div>
+        </div>
+    }
+    <nav class="room-tabs" aria-label="Pomieszczenia">
+            <button class="room-tab @(selectedRoomId == TopRoomId ? "active" : "")" @onclick="() => SelectRoom(TopRoomId)">★ Najczęstsze</button>
+            @foreach (var room in config.Rooms)
+            {
+                <button class="room-tab @(selectedRoomId == room.Id ? "active" : "")" @onclick="() => SelectRoom(room.Id)">@room.Icon @room.Name</button>
+            }
+    </nav>
+
+        <section class="room-section">
+            <h2>@(selectedRoomId == TopRoomId ? "Najczęściej używane" : SelectedRoom?.Name)</h2>
+            <div class="light-grid">
+                @foreach (var light in VisibleLights)
+                {
+                    var state = states.GetValueOrDefault(light.Id) ?? new CircuitViewState();
+                    <button class="light-card @state.State.ToString().ToLowerInvariant()" @onclick="() => SendLightAsync(light)" disabled="@busy">
+                        <span class="light-indicator"></span><span class="light-name">@light.Name</span><span class="light-channel">Kanał @light.Channel</span>
+                    </button>
+                }
+            </div>
+        </section>
+
+        <button class="all-off-button" @onclick="TurnEverythingOffAsync" disabled="@busy"><span>⏻</span> Wyłącz całe oświetlenie</button>
+}
+
+@code {
+    private const string TopRoomId = "__top__";
+    private SmartHomeConfig? config;
+    private Dictionary<string, CircuitViewState> states = [];
+    private IReadOnlyDictionary<string, int> usage = new Dictionary<string, int>();
+    private string? token;
+    private string? deviceId;
+    private string selectedRoomId = TopRoomId;
+    private string? error;
+    private bool busy;
+    private bool demoMode;
+
+    private RoomConfig? SelectedRoom => config?.Rooms.FirstOrDefault(room => room.Id == selectedRoomId);
+    private IEnumerable<LightConfig> VisibleLights => selectedRoomId == TopRoomId
+        ? config?.Rooms.SelectMany(room => room.Lights).OrderByDescending(light => usage.GetValueOrDefault(light.Id)).ThenBy(light => light.Name).Take(8) ?? []
+        : SelectedRoom?.Lights.OrderByDescending(light => usage.GetValueOrDefault(light.Id)).ThenBy(light => light.Name) ?? Enumerable.Empty<LightConfig>();
+
+    protected override async Task OnInitializedAsync()
+    {
+        config = await Http.GetFromJsonAsync<SmartHomeConfig>("config/smarthome.json");
+        usage = await SmartHome.GetUsageAsync();
+        var fragment = new Uri(Navigation.Uri).Fragment.TrimStart('#');
+        var values = fragment.Split('&', StringSplitOptions.RemoveEmptyEntries).Select(part => part.Split('=', 2)).Where(part => part.Length == 2).ToDictionary(part => part[0], part => Uri.UnescapeDataString(part[1]), StringComparer.OrdinalIgnoreCase);
+        values.TryGetValue("token", out token);
+        values.TryGetValue("deviceId", out deviceId);
+        if (!string.IsNullOrWhiteSpace(token)) await SmartHome.SaveTokenAsync(token);
+        if (!string.IsNullOrWhiteSpace(deviceId)) await SmartHome.SaveDeviceIdAsync(deviceId);
+        if (!string.IsNullOrWhiteSpace(token) || !string.IsNullOrWhiteSpace(deviceId)) await SmartHome.RemoveTokenFromAddressAsync();
+        else token = await SmartHome.GetTokenAsync();
+        if (string.IsNullOrWhiteSpace(deviceId)) deviceId = await SmartHome.GetDeviceIdAsync();
+        if (string.IsNullOrWhiteSpace(token)) token = await SmartHome.GetTokenAsync();
+        demoMode = string.IsNullOrWhiteSpace(token) || string.IsNullOrWhiteSpace(deviceId);
+        if (!demoMode) await RefreshStatesAsync();
+        else
+        {
+            foreach (var light in config!.Rooms.SelectMany(room => room.Lights))
+                states[light.Id] = new() { State = CircuitState.Off };
+        }
+    }
+
+    private void SelectRoom(string roomId) => selectedRoomId = roomId;
+
+    private async Task SendLightAsync(LightConfig light)
+    {
+        if (config is null) return;
+        busy = true; error = null; states[light.Id] = new() { State = CircuitState.Loading };
+        try
+        {
+            if (demoMode)
+            {
+                states[light.Id] = new() { State = IsOn(light) ? CircuitState.Off : CircuitState.On };
+                await SmartHome.RecordUsageAsync(light.Id);
+                usage = await SmartHome.GetUsageAsync();
+                return;
+            }
+            if (token is null || deviceId is null) return;
+            await SmartHome.SendSequenceAsync(light.OnRequests, config, deviceId, light.Channel, token);
+            states[light.Id] = new() { State = CircuitState.Delivered };
+            await SmartHome.RecordUsageAsync(light.Id);
+            usage = await SmartHome.GetUsageAsync();
+            await RefreshStatesAsync();
+        }
+        catch (Exception exception) { states[light.Id] = new() { State = CircuitState.Error }; error = exception.Message; }
+        finally { busy = false; }
+    }
+
+    private async Task TurnEverythingOffAsync()
+    {
+        if (config is null) return;
+        busy = true; error = null;
+        try
+        {
+            if (demoMode)
+            {
+                foreach (var light in config.Rooms.SelectMany(room => room.Lights))
+                    states[light.Id] = new() { State = CircuitState.Off };
+                return;
+            }
+            if (token is null || deviceId is null) return;
+            foreach (var light in config.Rooms.SelectMany(room => room.Lights).Where(light => light.IncludeInAllOff && IsOn(light)))
+            {
+                await SmartHome.SendSequenceAsync(light.OnRequests, config, deviceId, light.Channel, token);
+            }
+            await RefreshStatesAsync();
+        }
+        catch (Exception exception) { error = exception.Message; }
+        finally { busy = false; }
+    }
+
+    private async Task RefreshStatesAsync()
+    {
+        if (config is null || token is null || deviceId is null || string.IsNullOrWhiteSpace(config.StatusRequest)) return;
+        try
+        {
+            var circuitStates = await SmartHome.ReadStatesAsync(config, deviceId, token);
+            foreach (var light in config.Rooms.SelectMany(room => room.Lights))
+                if (circuitStates.TryGetValue(light.Channel, out var isOn)) states[light.Id] = new() { State = isOn ? CircuitState.On : CircuitState.Off };
+        }
+        catch (Exception exception) { error = $"Nie udało się odczytać stanów: {exception.Message}"; }
+    }
+
+    private bool IsOn(LightConfig light) => states.TryGetValue(light.Id, out var state) && state.State == CircuitState.On;
+}
